@@ -77,7 +77,7 @@ targets:
         # Dock に出さずメニューバーのみに常駐する（非機能要求・常駐）
         LSUIElement: true
         # Sparkle: 更新フィード（GitHub Pages でホストする appcast）
-        SUFeedURL: "https://junpeiwada.github.io/JPScreenShot/appcast.xml"
+        SUFeedURL: "https://junpeiwada.com/JPScreenShot/appcast.xml"
         # Sparkle: appcast 署名検証用の EdDSA 公開鍵。
         # 対応する秘密鍵はキーチェーンに保存され、CI 用に Secret
         # SPARKLE_PRIVATE_KEY へ登録する（公開鍵なので版管理してよい）。
