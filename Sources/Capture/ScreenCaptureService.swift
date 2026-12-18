@@ -109,27 +109,46 @@ enum ScreenCaptureService {
         )
     }
 
-    /// 指定した範囲をキャプチャする。
-    /// - Parameters:
-    ///   - appKitRect: AppKit グローバル座標（左下原点）の矩形。
-    ///   - content: 先読みしておいた共有可能コンテンツ。省略時はここで取得する。
-    /// - Returns: Retina 解像度を維持した画像と、その倍率（CAP-02）。
-    static func capture(
-        appKitRect: CGRect,
-        content preloaded: SCShareableContent? = nil
-    ) async throws -> CaptureResult {
+    struct Snapshot {
+        let source: CGImage
+        let frame: CGRect
+        let scale: CGFloat
+        let maxEDR: CGFloat
+        let colorSpace: CGColorSpace
+
+        func crop(_ rect: CGRect) async throws -> CaptureResult {
+            let pixels = ScreenGeometry.pixelRect(rect, in: frame, scale: scale)
+            guard !pixels.isEmpty, let image = source.cropping(to: pixels) else {
+                throw CaptureError.noDisplayFound
+            }
+            return try await ScreenCaptureService.postProcess(
+                source: image, maxEDR: maxEDR, displayColorSpace: colorSpace,
+                shadow: false, scale: scale)
+        }
+    }
+
+    /// 他アプリがフォーカスを失う前に撮る。色変換と HDR 判定は選択部分だけに行う。
+    static func freeze(content: SCShareableContent) async throws -> [CGDirectDisplayID: Snapshot] {
+        var snapshots: [CGDirectDisplayID: Snapshot] = [:]
+        for screen in NSScreen.screens {
+            guard let id = ScreenGeometry.displayID(of: screen) else { throw CaptureError.noDisplayFound }
+            snapshots[id] = try await snapshot(appKitRect: screen.frame, content: content)
+        }
+        return snapshots
+    }
+
+    static func capture(appKitRect: CGRect, content: SCShareableContent?) async throws -> CaptureResult {
+        let shot = try await snapshot(appKitRect: appKitRect, content: content)
+        return try await shot.crop(appKitRect)
+    }
+
+    private static func snapshot(appKitRect: CGRect, content preloaded: SCShareableContent?) async throws -> Snapshot {
         guard let screen = ScreenGeometry.screen(containing: appKitRect),
               let displayID = ScreenGeometry.displayID(of: screen)
-        else {
-            throw CaptureError.noDisplayFound
-        }
-
+        else { throw CaptureError.noDisplayFound }
         let content: SCShareableContent
-        if let preloaded {
-            content = preloaded
-        } else {
-            content = try await fetchShareableContent()
-        }
+        if let preloaded { content = preloaded }
+        else { content = try await fetchShareableContent() }
 
         guard let display = content.displays.first(where: { $0.displayID == displayID })
         else {
@@ -194,11 +213,9 @@ enum ScreenCaptureService {
         config.dynamicRange = CaptureFallback.dynamicRange(displayMaxEDR: maxEDR)
         config.displayIntent = Self.displayIntent
 
-        return try await screenshot(
-            filter: filter, config: config, scale: scale,
-            displayMaxEDR: maxEDR,
-            displayColorSpace: Self.displayColorSpace(of: screen),
-            shadow: false)
+        let source = try await captureWithFallback(filter: filter, config: config)
+        return Snapshot(source: source, frame: appKitRect, scale: scale,
+                        maxEDR: maxEDR, colorSpace: displayColorSpace(of: screen))
     }
 
     /// 表示意図。`.local` = 撮ったディスプレイの見え方のまま。
@@ -223,12 +240,7 @@ enum ScreenCaptureService {
         displayColorSpace: CGColorSpace,
         shadow: Bool
     ) async throws -> CaptureResult {
-        var source = try await captureSource(filter: filter, config: config)
-        // Intel Mac では HDR 指定＋width/height で全透明が返る（CaptureFallback）。.sdr で撮り直す。
-        if config.dynamicRange != .sdr, await isFullyTransparent(source) {
-            config.dynamicRange = .sdr
-            source = try await captureSource(filter: filter, config: config)
-        }
+        let source = try await captureWithFallback(filter: filter, config: config)
         do {
             return try await postProcess(
                 source: source, maxEDR: displayMaxEDR, displayColorSpace: displayColorSpace,
@@ -237,6 +249,18 @@ enum ScreenCaptureService {
             // SDRConversionError（カーネル未読込／描画失敗）の文言をそのまま利用者へ渡す。
             throw CaptureError.captureFailed(error)
         }
+    }
+
+    private static func captureWithFallback(
+        filter: SCContentFilter, config: SCScreenshotConfiguration
+    ) async throws -> CGImage {
+        var source = try await captureSource(filter: filter, config: config)
+        // Intel Mac では HDR 指定＋width/height で全透明が返る（CaptureFallback）。.sdr で撮り直す。
+        if config.dynamicRange != .sdr, await isFullyTransparent(source) {
+            config.dynamicRange = .sdr
+            source = try await captureSource(filter: filter, config: config)
+        }
+        return source
     }
 
     /// 1 回撮って、元になる画像を取り出す。

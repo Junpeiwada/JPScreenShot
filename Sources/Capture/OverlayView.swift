@@ -2,8 +2,6 @@ import AppKit
 
 // 範囲選択の描画を担うビュー（要求 4.2）。
 //
-// - 全体を暗いオーバーレイで覆う
-// - 選択範囲の内側は暗転を解除して元の画面を見せる
 // - 選択範囲の寸法（幅 × 高さ px）をカーソル近傍に表示する
 // - カーソルは十字（レティクル）
 final class OverlayView: NSView {
@@ -58,23 +56,27 @@ final class OverlayView: NSView {
     /// カーソル移動の通知。ウィンドウ枠のハイライト更新に使う（CAP-06）。
     var onMouseMoved: ((CGPoint) -> Void)?
 
+    var snapshot: CGImage?
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
     override var isOpaque: Bool { false }
 
     // MARK: - マウスイベント
 
     override func mouseDown(with event: NSEvent) {
         NSCursor.crosshair.set()
-        onMouseDown?(NSEvent.mouseLocation)
+        onMouseDown?(event.window?.convertPoint(toScreen: event.locationInWindow) ?? NSEvent.mouseLocation)
     }
 
     override func mouseDragged(with event: NSEvent) {
         // ドラッグ中も十字を維持する（他のカーソルに戻されることがある）。
         NSCursor.crosshair.set()
-        onMouseDragged?(NSEvent.mouseLocation)
+        onMouseDragged?(event.window?.convertPoint(toScreen: event.locationInWindow) ?? NSEvent.mouseLocation)
     }
 
     override func mouseUp(with event: NSEvent) {
-        onMouseUp?(NSEvent.mouseLocation)
+        onMouseUp?(event.window?.convertPoint(toScreen: event.locationInWindow) ?? NSEvent.mouseLocation)
     }
 
     // MARK: - カーソル
@@ -100,7 +102,7 @@ final class OverlayView: NSView {
 
     override func mouseMoved(with event: NSEvent) {
         NSCursor.crosshair.set()
-        onMouseMoved?(NSEvent.mouseLocation)
+        onMouseMoved?(event.window?.convertPoint(toScreen: event.locationInWindow) ?? NSEvent.mouseLocation)
     }
 
     /// マウス追跡領域を張り直す。ウィンドウのリサイズや表示直後に呼ばれる。
@@ -122,6 +124,11 @@ final class OverlayView: NSView {
 
     override func draw(_ dirtyRect: CGRect) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
+
+        context.clear(dirtyRect)
+        if let snapshot {
+            context.draw(snapshot, in: bounds)
+        }
 
         // 暗転はしない（ユーザー選択）。元の画面をそのまま見せることで
         // 「何を撮るか」を判断しやすくする。オーバーレイの存在は

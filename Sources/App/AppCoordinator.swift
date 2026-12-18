@@ -10,16 +10,10 @@ import ScreenCaptureKit
 final class AppCoordinator {
     private let menuBar = MenuBarController()
     private let settings = Settings.shared
-    /// 範囲選択中のみ保持する。多重起動の判定も兼ねる。
-    private var selection: SelectionCoordinator?
-    // SCShareableContent の先読み（実装計画 6.4）。
-    //
-    // SCShareableContent は非 Sendable であり、Task の結果型にすると
-    // アクター境界を越えられずコンパイルできない（実装計画 6.5）。
-    // そのため「結果は MainActor 隔離のプロパティに格納し、Task 自体は
-    // Void を返す」形にして境界を越えさせない。
     private var preloadedContent: SCShareableContent?
-    private var preloadTask: Task<Void, Never>?
+    /// 選択中はビューの weak 参照に加えて本体を保持する。
+    private var selection: SelectionCoordinator?
+    private var capturing = false
     /// 結果ウィンドウ。閉じたら nil にして画像を解放する。
     private var resultWindow: ResultWindow?
     /// 設定ウィンドウ。開いている間だけ保持する。
@@ -34,19 +28,8 @@ final class AppCoordinator {
     private var activationObservers: [NSObjectProtocol] = []
 
     init() {
-        menuBar.onCapture = { [weak self] in
-            guard let self else { return }
-            // CAP-08: 結果ウィンドウを見失っているときは、まず前面に戻すだけに
-            // する。撮った結果を見ながら他アプリを触ったあと、アイコンを押した
-            // 瞬間に次のキャプチャが始まって結果を見失うのを避けるため。
-            // 見えている状態（または閉じた後）でもう一度押せば撮影が始まる。
-            if self.resultWindow?.bringToFrontIfBackgrounded() == true { return }
-            self.beginCapture()
-        }
-        menuBar.onCaptureFromMenu = { [weak self] in
-            // メニューからの明示的な指示なので、ウィンドウの状態に関わらず撮る。
-            self?.beginCapture()
-        }
+        menuBar.onCapture = { [weak self] in self?.beginCapture() }
+        menuBar.onShortcut = { [weak self] in self?.beginCapture(freeze: true) }
         menuBar.currentMode = { [weak self] in
             self?.settings.recognitionMode ?? .japanese
         }
@@ -119,89 +102,66 @@ final class AppCoordinator {
 
     // MARK: - キャプチャ
 
-    /// - Parameter hidingResultWindow: 結果ウィンドウの「新規キャプチャ」から
-    ///   始めたとき true（CAP-09）。選択中は結果ウィンドウを隠し、新しい結果が
-    ///   出なかったら元に戻す。
-    private func beginCapture(hidingResultWindow: Bool = false) {
-        // 多重起動を防ぐ。
-        guard selection == nil else { return }
-
-        // ステータス項目のアクション実行中に同期モーダルを回すと
-        // ハイライトが残る等の不具合が出るため、次のループに逃がす。
+    private func beginCapture(freeze: Bool = false) {
+        guard !capturing else { return }
+        capturing = true
         Task { @MainActor in
-            // 段階 2: 権限が無ければ案内を出して中断する（基準 10）。
+            defer { capturing = false }
             guard ScreenPermission.ensure() else { return }
-            if hidingResultWindow {
-                self.resultWindow?.hideForCapture()
-            }
-            self.startSelection()
-        }
-    }
-
-    private func startSelection() {
-        guard selection == nil else { return }
-
-        // 実装計画 6.4: SCShareableContent の取得は時間がかかるため、
-        // オーバーレイ表示と同時に先読みし、ドラッグ中に完了させる。
-        let coordinator = SelectionCoordinator()
-        selection = coordinator
-
-        preloadedContent = nil
-        preloadTask = Task { @MainActor in
-            let content = try? await ScreenCaptureService.fetchShareableContent()
-            self.preloadedContent = content
-            // CAP-06: クリックによるウィンドウ選択は content が必要なので、
-            // 取得できた時点で選択中のコーディネータに渡す。begin の時点では
-            // まだ取得が終わっていない。
-            coordinator.updateShareableContent(content)
-        }
-
-        coordinator.begin(content: preloadedContent) { [weak self] target in
-            guard let self else { return }
-            self.selection = nil
-            guard let target else {
-                // キャンセル（CAP-05）。先読みも破棄する。
-                self.discardPreload()
-                self.resultWindow?.restoreAfterCapture()
-                return
-            }
-            self.performCapture(target: target)
-        }
-    }
-
-    private func discardPreload() {
-        preloadTask?.cancel()
-        preloadTask = nil
-        preloadedContent = nil
-    }
-
-    private func performCapture(target: CaptureTarget) {
-        Task { @MainActor in
-            defer { self.discardPreload() }
+            resultWindow?.hideForCapture()
             do {
+                let coordinator = SelectionCoordinator()
+                selection = coordinator
+                defer { selection = nil; preloadedContent = nil }
+                // アイコンからは即座に選択を開始。ショートカットでは先にメニューごと撮る。
+                let preload = Task { @MainActor in
+                    guard !freeze else { return }
+                    let content = try? await ScreenCaptureService.fetchShareableContent()
+                    guard !Task.isCancelled else { return }
+                    self.preloadedContent = content
+                    coordinator.updateShareableContent(content)
+                }
+                defer { preload.cancel() }
+                let snapshots: [CGDirectDisplayID: ScreenCaptureService.Snapshot]
+                if freeze {
+                    let content = try await ScreenCaptureService.fetchShareableContent()
+                    preloadedContent = content
+                    snapshots = try await ScreenCaptureService.freeze(content: content)
+                } else {
+                    snapshots = [:]
+                }
+                // SCWindow は非 Sendable なので対象は MainActor に残し、完了だけを通知する。
+                var target: CaptureTarget?
+                await withCheckedContinuation { continuation in
+                    coordinator.begin(content: preloadedContent, snapshots: snapshots) {
+                        target = $0
+                        continuation.resume()
+                    }
+                }
                 let capture: CaptureResult
                 switch target {
                 case .region(let rect):
-                    // 先読みの完了を待つ。結果は preloadedContent に入る。
-                    // 失敗していた場合は nil のまま capture 側で取り直す。
-                    await self.preloadTask?.value
-                    capture = try await ScreenCaptureService.capture(
-                        appKitRect: rect,
-                        content: self.preloadedContent
-                    )
+                    if freeze {
+                        guard let screen = ScreenGeometry.screen(containing: rect),
+                              let id = ScreenGeometry.displayID(of: screen),
+                              let shot = snapshots[id] else { throw CaptureError.noDisplayFound }
+                        capture = try await shot.crop(rect)
+                    } else {
+                        await preload.value
+                        capture = try await ScreenCaptureService.capture(
+                            appKitRect: rect, content: preloadedContent)
+                    }
                 case .window(let window):
-                    // CAP-06: ウィンドウ単位のキャプチャ。フィルタが対象を
-                    // 直接指すので content の待ち合わせは不要
-                    // （そもそも content がなければ window は選ばれない）。
                     capture = try await ScreenCaptureService.capture(
-                        window: window,
-                        includeShadow: self.settings.includeWindowShadow
-                    )
+                        window: window, includeShadow: settings.includeWindowShadow)
+                case nil:
+                    resultWindow?.restoreAfterCapture()
+                    return
                 }
                 showResult(capture)
             } catch {
                 presentError(error)
-                self.resultWindow?.restoreAfterCapture()
+                resultWindow?.restoreAfterCapture()
             }
         }
     }
@@ -232,7 +192,7 @@ final class AppCoordinator {
             self.resultWindow = nil
         }
         window.onNewCapture = { [weak self] in
-            self?.beginCapture(hidingResultWindow: true)
+            self?.beginCapture()
         }
         window.show(capture: capture)
     }

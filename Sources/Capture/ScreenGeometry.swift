@@ -13,6 +13,15 @@ import AppKit
 // | ピクセル | — | config.width/height |
 enum ScreenGeometry {
 
+    /// AppKit の選択範囲を、静止画の左上を原点とするピクセルに変換する。
+    static func pixelRect(_ selection: CGRect, in frame: CGRect, scale: CGFloat) -> CGRect {
+        let rect = selection.intersection(frame)
+        guard !rect.isEmpty else { return .zero }
+        return CGRect(x: (rect.minX - frame.minX) * scale,
+                      y: (frame.maxY - rect.maxY) * scale,
+                      width: rect.width * scale, height: rect.height * scale)
+    }
+
     /// 主画面の高さ。AppKit ↔ CoreGraphics の Y 反転の基準になる。
     ///
     /// CoreGraphics の原点は「主画面の左上」であり、全画面統合矩形の上端では

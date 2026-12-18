@@ -5,10 +5,6 @@ import AppKit
 // 要求 4.1 の要点は「クリック＝キャプチャ開始」であること。NSStatusItem に
 // menu を代入すると左クリックでもメニューが開いてしまい、この要求を満たせない。
 // そのため menu は代入せず、クリック種別を自分で判定して振り分ける。
-//
-// アイコンのクリックとメニュー項目でコールバックを分けているのは、両者で
-// 「キャプチャを始めてよいか」の判断が違うため（CAP-08）。どう違うかは
-// 呼び出し側の AppCoordinator が決める。ここは種別を伝えるだけに留める。
 @MainActor
 final class MenuBarController {
     private let statusItem: NSStatusItem
@@ -18,8 +14,7 @@ final class MenuBarController {
 
     /// アイコンの左クリック時
     var onCapture: (() -> Void)?
-    /// メニューの「範囲を選択してキャプチャ」を選んだとき
-    var onCaptureFromMenu: (() -> Void)?
+    var onShortcut: (() -> Void)?
     /// 設定を開く
     var onOpenSettings: (() -> Void)?
     /// このアプリについて
@@ -51,7 +46,13 @@ final class MenuBarController {
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
 
-        buildMenu()
+        let registered = CaptureShortcut.register { [weak self] in
+            self?.onShortcut?()
+        }
+        statusItem.button?.toolTip = registered
+            ? "範囲を撮影（⇧⌘2）・Space でウィンドウ選択"
+            : "範囲を撮影（⇧⌘2 は登録できませんでした）"
+        buildMenu(shortcutAvailable: registered)
     }
 
     // MARK: - アイコン
@@ -103,11 +104,11 @@ final class MenuBarController {
     /// 「結果ウィンドウを表示」項目の識別用。有効・無効を更新するために引く。
     private static let showResultWindowTag = 1
 
-    private func buildMenu() {
+    private func buildMenu(shortcutAvailable: Bool) {
         menu.removeAllItems()
 
         let capture = NSMenuItem(
-            title: "範囲を選択してキャプチャ",
+            title: shortcutAvailable ? "範囲を選択してキャプチャ　⇧⌘2" : "範囲を選択してキャプチャ",
             action: #selector(menuCapture),
             keyEquivalent: ""
         )
@@ -203,7 +204,7 @@ final class MenuBarController {
     // MARK: - メニュー項目のアクション
 
     @objc private func menuCapture() {
-        onCaptureFromMenu?()
+        onCapture?()
     }
 
     @objc private func menuShowResultWindow() {

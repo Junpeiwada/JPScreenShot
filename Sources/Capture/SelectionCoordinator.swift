@@ -8,7 +8,7 @@ import ScreenCaptureKit
 //
 // 操作の割り当て:
 // - ドラッグ → その矩形をキャプチャ
-// - クリック（ドラッグなし）→ その位置のウィンドウをキャプチャ（CAP-06）
+// - Space でウィンドウ選択に切り替えてクリック→ その位置のウィンドウをキャプチャ（CAP-06）
 //
 // キャンセル条件（4.2）:
 // - Esc キー
@@ -33,6 +33,9 @@ final class SelectionCoordinator {
     private var anchorPoint: CGPoint?
     /// 実際にドラッグされたか（クリックのみのキャンセル判定用）。
     private var didDrag = false
+    private var windowMode = false
+    private var loading = false
+    private var pendingClick: CGPoint?
 
     private var completion: ((CaptureTarget?) -> Void)?
 
@@ -40,7 +43,7 @@ final class SelectionCoordinator {
     ///
     /// AppCoordinator が先読みした共有可能コンテンツから作る。ここで取り直すと
     /// クリックのたびに数百 ms 待たされる。先読みが間に合っていない場合は
-    /// nil のままで、ウィンドウのハイライトと確定が単に無効になる。
+    /// クリック位置を保持し、候補が届き次第その位置で確定する。
     ///
     /// 一度作ったら選択が終わるまで使い回す。オーバーレイを出している間は
     /// 他アプリのウィンドウが前後しないため、カーソルが動くたびに重なり順を
@@ -48,31 +51,42 @@ final class SelectionCoordinator {
     private var candidates: WindowPicker.Candidates?
 
     /// 現在ハイライトしているウィンドウ。クリック時にこれを確定する。
-    ///
-    /// mouseUp の時点で引き直すのではなくホバーの結果を使うのは、
-    /// 「見えているハイライトと撮れるものを必ず一致させる」ため。
     private var hoveredWindow: WindowPicker.Hovered?
 
     /// 範囲選択を開始する。
     /// - Parameters:
     ///   - content: ウィンドウ選択に使う共有可能コンテンツ（CAP-06）。
-    ///     nil の場合、クリックによるウィンドウ選択は無効になる。
+    ///     nil の場合、先読みの完了を待ってクリックを処理する。
+    ///   - snapshots: ショートカットで撮影した各画面の静止画。通常の範囲選択では空。
     ///   - completion: 確定した対象。キャンセル時は nil。
     func begin(
         content: SCShareableContent?,
+        snapshots: [CGDirectDisplayID: ScreenCaptureService.Snapshot],
         completion: @escaping (CaptureTarget?) -> Void
     ) {
         // 二重起動を防ぐ。
         guard windows.isEmpty else { return }
 
+        let screens = NSScreen.screens
+        guard !screens.isEmpty, snapshots.isEmpty || screens.allSatisfy({ screen in
+            guard let id = ScreenGeometry.displayID(of: screen), let shot = snapshots[id] else { return false }
+            return shot.frame == screen.frame && shot.scale == screen.backingScaleFactor
+        }) else { completion(nil); return }
+
         self.completion = completion
+        loading = content == nil
+        windowMode = false
+        pendingClick = nil
         anchorPoint = nil
         didDrag = false
         hoveredWindow = nil
 
         // すべてのスクリーンにオーバーレイを出す（CAP-03）。
-        for screen in NSScreen.screens {
+        for screen in screens {
             let window = OverlayWindow(screen: screen)
+            if let id = ScreenGeometry.displayID(of: screen) {
+                window.overlayView.snapshot = snapshots[id]?.source
+            }
             attachHandlers(to: window)
             window.orderFrontRegardless()
             windows.append(window)
@@ -87,10 +101,7 @@ final class SelectionCoordinator {
         // 候補はオーバーレイを出したあとに作る。自アプリのどのウィンドウが
         // オーバーレイなのかは、生成後でないと windowNumber で識別できない。
         candidates = makeCandidates(from: content)
-        // 初期位置のウィンドウをハイライトしておく。オーバーレイが出た直後は
-        // マウスが動いていないため mouseMoved が来ず、動かすまで
-        // 「クリックで撮れる」ことに気づけない。
-        updateHoveredWindow(at: NSEvent.mouseLocation)
+        NSCursor.crosshair.set()
     }
 
     /// 先読みした共有可能コンテンツを後から渡す（CAP-06）。
@@ -102,6 +113,11 @@ final class SelectionCoordinator {
     func updateShareableContent(_ content: SCShareableContent?) {
         guard !windows.isEmpty else { return }
         candidates = makeCandidates(from: content)
+        loading = false
+        if let point = pendingClick {
+            selectWindow(at: point)
+            return
+        }
         // ドラッグ中に届いた場合はハイライトを出さない。範囲選択に入った
         // 時点で消してあるものを、先読みの完了で勝手に戻さない。
         guard anchorPoint == nil else { return }
@@ -121,12 +137,14 @@ final class SelectionCoordinator {
         let view = window.overlayView
         view.onMouseDown = { [weak self] point in
             guard let self else { return }
+            guard self.pendingClick == nil else { return }
             self.anchorPoint = point
             self.didDrag = false
             self.updateSelection(to: point)
         }
         view.onMouseDragged = { [weak self] point in
             guard let self, self.anchorPoint != nil else { return }
+            guard !self.windowMode else { return }
             self.didDrag = true
             // 範囲選択に入ったらウィンドウのハイライトは消す。両方出したままだと
             // どちらが撮れるのか分からなくなる。
@@ -150,19 +168,13 @@ final class SelectionCoordinator {
             return
         }
 
-        // ドラッグしていない（クリックのみ）→ ウィンドウキャプチャ（CAP-06）。
-        //
-        // 従来はここを誤クリック対策のキャンセルにしていたが、ユーザー要求で
-        // ウィンドウ選択に割り当てた。クリック位置にウィンドウがない場合は
-        // 従来どおりキャンセルするので、誤クリックの逃げ道は残っている。
-        guard didDrag else {
-            if let hoveredWindow {
-                finish(with: .window(hoveredWindow.window))
-            } else {
-                finish(with: nil)
-            }
+        anchorPoint = nil
+        if windowMode {
+            if loading { pendingClick = point }
+            else { selectWindow(at: point) }
             return
         }
+        guard didDrag else { finish(with: nil); return }
 
         let rect = Self.rect(from: anchor, to: point)
         // 極端に小さい選択はキャンセル（4.2）。ピクセル基準で判定する。
@@ -202,8 +214,14 @@ final class SelectionCoordinator {
         return WindowPicker.candidates(from: content, foregroundOccluders: ownWindows)
     }
 
+    private func selectWindow(at point: CGPoint) {
+        updateHoveredWindow(at: point)
+        finish(with: hoveredWindow.map { .window($0.window) })
+    }
+
     /// カーソル下のウィンドウを引き直し、全オーバーレイに反映する。
     private func updateHoveredWindow(at point: CGPoint) {
+        guard windowMode else { return }
         guard let candidates else {
             clearHoveredWindow()
             return
@@ -256,7 +274,7 @@ final class SelectionCoordinator {
         }
     }
 
-    /// キー入力は Esc のキャンセルだけを拾う（CAP-05）。
+    /// Space で選択方法を切り替え、Esc でキャンセルする。
     private func installKeyMonitor() {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
             guard let self else { return event }
@@ -268,6 +286,15 @@ final class SelectionCoordinator {
                     return nil
                 }
                 return event
+            }
+            if event.keyCode == 49, !event.isARepeat, self.anchorPoint == nil, self.pendingClick == nil {
+                self.windowMode.toggle()
+                if self.windowMode {
+                    self.updateHoveredWindow(at: NSEvent.mouseLocation)
+                } else {
+                    self.clearHoveredWindow()
+                }
+                return nil
             }
             // keyCode 53 が Esc。
             if event.keyCode == 53 {
