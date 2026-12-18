@@ -3,12 +3,12 @@
     <channel>
         <title>JPScreenShot</title>
         <item>
-            <title>0.1.13</title>
-            <pubDate>Tue, 13 Oct 2026 00:41:49 +0000</pubDate>
-            <sparkle:version>14</sparkle:version>
-            <sparkle:shortVersionString>0.1.13</sparkle:shortVersionString>
+            <title>0.1.14</title>
+            <pubDate>Fri, 18 Dec 2026 09:21:00 +0000</pubDate>
+            <sparkle:version>15</sparkle:version>
+            <sparkle:shortVersionString>0.1.14</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
-            <enclosure url="https://github.com/Junpeiwada/JPScreenShot/releases/download/v0.1.13/JPScreenShot-0.1.13.zip" length="1947081" type="application/octet-stream" sparkle:edSignature="P46CiwNFlTRaul7omf/qEm3YOkiaXq/34gZF+lc1C7+ZaRUa91r51ehj+u6aGBeSHUzQEpkfUV4yFx0EUNLzCQ=="/>
+            <enclosure url="https://github.com/Junpeiwada/JPScreenShot/releases/download/v0.1.14/JPScreenShot-0.1.14.zip" length="1972363" type="application/octet-stream" sparkle:edSignature="hJOdcp8E2k1Bdi3avPvj7cxJ1a5j+qhWSW/rI+tmQjv9XtfZ2C/lIbJnpJaukX5qg+Y1P4M/98NFV6UriI/TDQ=="/>
         </item>
     </channel>
 </rss>
