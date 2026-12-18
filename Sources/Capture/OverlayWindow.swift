@@ -52,13 +52,15 @@ final class OverlayWindow: NSWindow {
 
     private func configure() {
         // 最前面に出す。Dock・メニューバーより上にしないと全面を覆えない。
+        // 画面全体の静止画が拡大・縮小して見えないよう、表示・退場の両方を即時にする。
+        animationBehavior = .none
         level = .screenSaver
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false
         ignoresMouseEvents = false
         // Mission Control 等に出さず、全 Space で表示する。
-        collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
+        collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary, .canJoinAllApplications]
         // 閉じるときに解放されないようにする（自前で管理する）。
         isReleasedWhenClosed = false
 

@@ -93,7 +93,9 @@ final class SelectionCoordinator {
         }
 
         // キーウィンドウを 1 つ作ってキー入力を受け取れるようにする。
-        windows.first?.makeKey()
+        let pointer = NSEvent.mouseLocation
+        let active = windows.first { $0.frame.contains(pointer) } ?? windows.first
+        active?.makeKey()
         NSApp.activate(ignoringOtherApps: true)
 
         installKeyMonitor()

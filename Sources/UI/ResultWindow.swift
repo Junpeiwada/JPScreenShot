@@ -37,25 +37,21 @@ final class ResultWindow: NSObject, NSWindowDelegate {
         window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
         window.delegate = self
-        // 撮影直後は確実に手前に出す。
-        //
-        // ただし常時 .floating で固定はしない。以前は「LSUIElement なので
-        // 沈むと戻す手段が無い」ことを避けて固定していたが、他アプリでの
-        // 作業中も居座って邪魔だった。
-        //
-        // レベルの上げ下げは AppCoordinator がアプリのアクティブ状態に
-        // 連動させて setFloating(_:) で行う（設定ウィンドウと共通の規則）。
-        // ウィンドウ単位の becomeKey/resignKey で切り替えてはいけない。
-        // resignKey はアプリ内の別ウィンドウやモーダル（NSAlert・
-        // NSOpenPanel）が出ただけでも発火するため、アプリ内のダイアログを
-        // 開くたびに沈んでしまう。
-        window.level = .floating
+        // フルスクリーンやステージマネージャでも、操作中の作業スペースで表示する。
+        window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .canJoinAllApplications]
+        window.animationBehavior = .none
+        let pointer = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first { $0.frame.contains(pointer) } ?? NSScreen.main
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
         // .fullSizeContentView ではコンテンツ領域がタイトルバーを含むので、
         // タイトルバーの高さを足さないと画像がその分だけ等倍で収まらない。
-        var contentSize = Self.initialContentSize(for: capture)
+        var contentSize = Self.initialContentSize(for: capture, visible: visible.size)
         contentSize.height += window.frame.height - window.contentLayoutRect.height
         window.setContentSize(contentSize)
-        window.center()
+        let frame = window.frame
+        window.setFrameOrigin(NSPoint(
+            x: (visible.midX - frame.width / 2).rounded(),
+            y: (visible.midY - frame.height / 2).rounded()))
 
         model.requestClose = { [weak self] in
             self?.close()
@@ -75,9 +71,7 @@ final class ResultWindow: NSObject, NSWindowDelegate {
 
         self.window = window
 
-        // メニューバーアプリは通常非アクティブなので、明示的に前面に出す。
-        NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
+        bringToFront()
         // 表示が落ち着いてから実測で初期サイズを補正する。
         DispatchQueue.main.async { [weak self] in
             self?.isReadyToFit = true
@@ -96,7 +90,7 @@ final class ResultWindow: NSObject, NSWindowDelegate {
     /// `NSScreen.visibleFrame` もポイント系なので、ピクセル数を渡すと
     /// Retina では 2 倍の大きさを要求してしまい、たいていの画像で
     /// 画面幅に張り付いた不自然に大きいウィンドウになる。
-    private static func initialContentSize(for capture: CaptureResult) -> NSSize {
+    private static func initialContentSize(for capture: CaptureResult, visible: CGSize) -> NSSize {
         let pointSize = capture.pointSize
 
         // 縮めたテキスト欄とボタンバーの分を足す。テキスト欄は OCR を
@@ -104,12 +98,6 @@ final class ResultWindow: NSObject, NSWindowDelegate {
         // 下段（仕切り・OCR バー・ボタンバー）の見積もり。実際の高さは OS やコントロールの
         // 大きさで変わるので、最終的な正しさは開いた直後の実測補正（`fitToImageIfNeeded`）で担保する。
         let chromeHeight: CGFloat = 100
-        // ウィンドウが出る画面の広さで頭打ちにする。撮影元の画面とは限らない
-        // （2x の画面で撮って 1x の画面にウィンドウが出ることがある）が、
-        // ポイントどうしの比較なので大小関係は正しく、上限として機能する。
-        let visible = NSScreen.main?.visibleFrame.size
-            ?? NSSize(width: 1280, height: 800)
-
         // 以前は visible.width * 0.8 で上限を掛けていたため、幅の広い
         // キャプチャが強制的に縮小されてぼやけていた。
         // 画面に収まる限りは等倍で見えるようにする。
@@ -251,12 +239,14 @@ final class ResultWindow: NSObject, NSWindowDelegate {
     /// いったん他アプリの下に回り込むとユーザーが自力で戻せない。
     /// ステータスメニューの「結果ウィンドウを表示」から呼ぶ。
     func bringToFront() {
+        guard let window else { return }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        // オーバーレイを閉じた直後は、まだ別アプリがアクティブなことがある。
+        // アクティブ化の完了を待たずに手前へ出し、キー入力先も結果に移す。
+        window.level = .floating
+        window.orderFrontRegardless()
         NSApp.activate(ignoringOtherApps: true)
-        // ミニマイズされている場合も戻す。
-        if window?.isMiniaturized == true {
-            window?.deminiaturize(nil)
-        }
-        window?.makeKeyAndOrderFront(nil)
+        window.makeKeyAndOrderFront(nil)
     }
 
     /// 結果ウィンドウが表示可能な状態にあるか（メニュー項目の有効・無効判定用）。

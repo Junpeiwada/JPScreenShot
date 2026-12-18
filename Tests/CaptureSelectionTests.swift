@@ -6,6 +6,16 @@ import Testing
 @MainActor
 @Suite("撮影範囲の選択")
 struct CaptureSelectionTests {
+    @Test("画面を固定するウィンドウは等倍でアニメーションせずに表示する")
+    func instantOverlay() throws {
+        let screen = try #require(NSScreen.screens.first)
+        let overlay = OverlayWindow(screen: screen)
+        defer { overlay.close() }
+        #expect(overlay.animationBehavior == .none)
+        #expect(overlay.frame == screen.frame)
+        #expect(overlay.overlayView.backingScale == screen.backingScaleFactor)
+    }
+
     @Test("非アクティブでも最初のクリックを受け取る")
     func acceptsFirstClick() {
         #expect(OverlayView().acceptsFirstMouse(for: nil))
